@@ -3,6 +3,19 @@ use rowan::ast::AstNode;
 use super::{token, AffiliatedKeyword, Link, Paragraph, Token};
 use crate::{syntax::SyntaxKind, SyntaxElement};
 
+/// The syntax a [`Link`] is written in
+///
+/// Equivalent to the `:format` property of Org's link objects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkFormat {
+    /// `[[https://orgmode.org][description]]`
+    Bracket,
+    /// `<https://orgmode.org>`
+    Angle,
+    /// `https://orgmode.org`
+    Plain,
+}
+
 impl Link {
     /// Returns link destination
     ///
@@ -15,9 +28,33 @@ impl Link {
     /// assert_eq!(link.path(), "https://google.com");
     /// let link = Org::parse("[[https://google.com][Google]]").first_node::<Link>().unwrap();
     /// assert_eq!(link.path(), "https://google.com");
+    /// let link = Org::parse("see https://google.com.").first_node::<Link>().unwrap();
+    /// assert_eq!(link.path(), "https://google.com");
+    /// let link = Org::parse("<mailto:a@b.c>").first_node::<Link>().unwrap();
+    /// assert_eq!(link.path(), "mailto:a@b.c");
     /// ```
     pub fn path(&self) -> Token {
         token(&self.syntax, SyntaxKind::LINK_PATH).expect("link must contains LINK_PATH")
+    }
+
+    /// Returns the syntax this link is written in
+    ///
+    /// ```rust
+    /// use orgize::{Org, ast::{Link, LinkFormat}};
+    ///
+    /// let link = Org::parse("[[https://google.com]]").first_node::<Link>().unwrap();
+    /// assert_eq!(link.format(), LinkFormat::Bracket);
+    /// let link = Org::parse("<https://google.com>").first_node::<Link>().unwrap();
+    /// assert_eq!(link.format(), LinkFormat::Angle);
+    /// let link = Org::parse("https://google.com").first_node::<Link>().unwrap();
+    /// assert_eq!(link.format(), LinkFormat::Plain);
+    /// ```
+    pub fn format(&self) -> LinkFormat {
+        match self.syntax.first_token().map(|t| t.kind()) {
+            Some(SyntaxKind::L_BRACKET2) => LinkFormat::Bracket,
+            Some(SyntaxKind::L_ANGLE) => LinkFormat::Angle,
+            _ => LinkFormat::Plain,
+        }
     }
 
     /// Returns `true` if link contains description
@@ -92,6 +129,8 @@ impl Link {
     /// let link = Org::parse("[[https://google.com]]").first_node::<Link>().unwrap();
     /// assert!(!link.is_image());
     /// let link = Org::parse("[[file:/home/dominik/images/jupiter.jpg]]").first_node::<Link>().unwrap();
+    /// assert!(link.is_image());
+    /// let link = Org::parse("file:/home/dominik/images/jupiter.jpg").first_node::<Link>().unwrap();
     /// assert!(link.is_image());
     /// ```
     pub fn is_image(&self) -> bool {

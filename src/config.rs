@@ -50,6 +50,27 @@ pub struct ParseConfig {
     ///
     /// Defaults to org-mode's permitted characters: alphanumeric and `_@#%`.
     pub is_tag_char: fn(char) -> bool,
+
+    /// Link types recognized in plain links (`https://orgmode.org`) and angle
+    /// links (`<https://orgmode.org>`)
+    ///
+    /// Equivalent to `(org-link-types)`, which Org builds from
+    /// `org-link-parameters`. Defaults to the types registered in a vanilla
+    /// Emacs (`emacs -Q`), including those added by the default `org-modules`.
+    /// Types are matched case-insensitively. Bracket links (`[[...]]`) are
+    /// parsed whatever their type.
+    ///
+    /// ```rust
+    /// use orgize::{ast::Link, ParseConfig};
+    ///
+    /// let org = ParseConfig::default().parse("see https://orgmode.org");
+    /// assert!(org.first_node::<Link>().is_some());
+    ///
+    /// let config = ParseConfig { link_types: vec![], ..Default::default() };
+    /// let org = config.parse("see https://orgmode.org");
+    /// assert!(org.first_node::<Link>().is_none());
+    /// ```
+    pub link_types: Vec<String>,
 }
 
 impl ParseConfig {
@@ -88,6 +109,34 @@ impl Default for ParseConfig {
                 "TBLNAME".into(),
             ],
             is_tag_char: |c| c.is_alphanumeric() || matches!(c, '_' | '@' | '#' | '%'),
+            link_types: [
+                "bbdb",
+                "bibtex",
+                "docview",
+                "doi",
+                "elisp",
+                "eww",
+                "file",
+                "file+emacs",
+                "file+sys",
+                "ftp",
+                "gnus",
+                "help",
+                "http",
+                "https",
+                "info",
+                "irc",
+                "mailto",
+                "mhe",
+                "news",
+                "rmail",
+                "shell",
+                "shortdoc",
+                "w3m",
+            ]
+            .into_iter()
+            .map(Into::into)
+            .collect(),
         }
     }
 }

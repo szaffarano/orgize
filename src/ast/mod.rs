@@ -26,6 +26,7 @@ mod timestamp;
 pub use cloze::*;
 pub use generated::*;
 pub use headline::*;
+pub use link::LinkFormat;
 pub use rowan::ast::support::*;
 pub use timestamp::*;
 
