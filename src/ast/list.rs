@@ -123,7 +123,7 @@ impl ListItem {
     ///
     /// let item = Org::parse("+ this is *TAG* :: item1").first_node::<ListItem>().unwrap();
     /// let tag = item.tag().map(|n| n.to_string()).collect::<String>();
-    /// assert_eq!(tag, "this is *TAG* ");
+    /// assert_eq!(tag, "this is *TAG*");
     /// ```
     pub fn tag(&self) -> impl Iterator<Item = SyntaxElement> {
         self.syntax
