@@ -3,7 +3,7 @@ use nom::{
     branch::alt,
     bytes::complete::{tag, take_till, take_while1, take_while_m_n},
     character::complete::{digit1, space0, space1},
-    combinator::{iterator, map, opt},
+    combinator::{map, opt},
     IResult,
 };
 
@@ -79,7 +79,6 @@ fn dayname(i: Input) -> IResult<Input, GreenElement, ()> {
                 && c != '-'
                 && c != ']'
                 && c != '>'
-                && c != '.'
         }),
         |i: Input| i.token(TIMESTAMP_DAYNAME),
     )
@@ -142,107 +141,113 @@ fn repeater_or_delay(input: Input) -> IResult<Input, Vec<GreenElement>, ()> {
     Ok((input, children))
 }
 
+/// Recognizes the part of a timestamp after its opening bracket: a date,
+/// then whitespace-separated items, then the closing bracket
+///
+/// Like Org, anything after the date up to the closing bracket is accepted.
+/// Items orgize knows (a dayname, a time or time range, repeaters and delays)
+/// become typed tokens; any other word becomes a `TEXT` token, so an unknown
+/// item does not stop the timestamp from being recognized.
+fn timestamp_part<'a>(
+    input: Input<'a>,
+    r_parser: &impl Fn(Input) -> IResult<Input, GreenElement, ()>,
+    b: &mut NodeBuilder,
+) -> IResult<Input<'a>, (), ()> {
+    let (mut input, date) = date(input)?;
+    b.children.extend(date);
+
+    let mut has_dayname = false;
+    let mut has_time = false;
+
+    loop {
+        if let Ok((i, (ws, r_angle))) = (space0, r_parser).parse(input) {
+            b.ws(ws);
+            b.push(r_angle);
+            return Ok((i, ()));
+        }
+
+        let (i, ws) = space1(input)?;
+        b.push(ws.ws_token());
+
+        if !has_time {
+            if let Ok((i, children)) = time_or_time_range(i) {
+                if is_item_end(i) {
+                    has_time = true;
+                    b.children.extend(children);
+                    input = i;
+                    continue;
+                }
+            }
+        }
+
+        if let Ok((i, children)) = repeater_or_delay(i) {
+            if is_item_end(i) {
+                b.children.extend(children);
+                input = i;
+                continue;
+            }
+        }
+
+        if !has_dayname {
+            if let Ok((i, dayname)) = dayname(i) {
+                if is_item_end(i) {
+                    has_dayname = true;
+                    b.push(dayname);
+                    input = i;
+                    continue;
+                }
+            }
+        }
+
+        let (i, text) =
+            take_while1(|c: char| !matches!(c, ' ' | '\t' | '\r' | '\n' | ']' | '>')).parse(i)?;
+        b.text(text);
+        input = i;
+    }
+}
+
+/// Returns true if `input` starts with whitespace or a closing bracket
+fn is_item_end(input: Input) -> bool {
+    matches!(input.as_str().chars().next(), Some(' ' | '\t' | ']' | '>'))
+}
+
+fn time_or_time_range(input: Input) -> IResult<Input, Vec<GreenElement>, ()> {
+    let (input, start) = time(input)?;
+    let mut children = start.to_vec();
+    let (input, end) = opt((minus_token, time)).parse(input)?;
+    if let Some((minus, end)) = end {
+        children.push(minus);
+        children.extend(end);
+    }
+    Ok((input, children))
+}
+
 fn timestamp_node_base(
     input: Input,
     l_parser: impl Fn(Input) -> IResult<Input, GreenElement, ()>,
     r_parser: impl Fn(Input) -> IResult<Input, GreenElement, ()>,
 ) -> IResult<Input, Vec<GreenElement>, ()> {
-    let (input, l_angle) = l_parser(input)?;
-    let (input, start_date) = date(input)?;
-    let (input, start_dayname) = opt((space1, dayname)).parse(input)?;
-    let (input, start_time) = opt((space1, time)).parse(input)?;
-
     let mut b = NodeBuilder::new();
+
+    let (input, l_angle) = l_parser(input)?;
     b.push(l_angle);
-    b.children.extend(start_date);
+    let (input, _) = timestamp_part(input, &r_parser, &mut b)?;
 
-    if let Some((ws, dayname)) = start_dayname {
-        b.push(ws.ws_token());
-        b.push(dayname);
+    // a date range: `<start>--<end>`
+    let mut end = NodeBuilder::new();
+    if let Ok((i, _)) = (minus2_token, &l_parser)
+        .parse(input)
+        .and_then(|(i, (minus2, l_angle))| {
+            end.push(minus2);
+            end.push(l_angle);
+            timestamp_part(i, &r_parser, &mut end)
+        })
+    {
+        b.children.extend(end.children);
+        return Ok((i, b.children));
     }
 
-    if input.as_str().starts_with('-') {
-        let (ws, start_time) = match start_time {
-            Some(start_time) => start_time,
-            None => return Err(nom::Err::Error(())),
-        };
-
-        let (input, minus) = minus_token(input)?;
-        let (input, end_time) = time(input)?;
-
-        b.ws(ws);
-        b.children.extend(start_time);
-        b.push(minus);
-        b.children.extend(end_time);
-
-        let mut iter = iterator(input, (space1, repeater_or_delay));
-        for (ws, items) in &mut iter {
-            b.push(ws.ws_token());
-            b.children.extend(items);
-        }
-        let (input, _) = iter.finish()?;
-
-        let (input, space) = space0(input)?;
-        let (input, r_angle) = r_parser(input)?;
-
-        b.ws(space);
-        b.push(r_angle);
-
-        return Ok((input, b.children));
-    }
-
-    if let Some((ws, start_time)) = start_time {
-        b.ws(ws);
-        b.children.extend(start_time);
-    }
-
-    let mut iter = iterator(input, (space1, repeater_or_delay));
-    for (ws, items) in &mut iter {
-        b.push(ws.ws_token());
-        b.children.extend(items);
-    }
-    let (input, _) = iter.finish()?;
-
-    let (input, space) = space0(input)?;
-    let (input, r_angle) = r_parser(input)?;
-
-    b.ws(space);
-    b.push(r_angle);
-
-    if input.as_str().starts_with("--") {
-        let (input, minus2) = minus2_token(input)?;
-        let (input, l_angle) = l_parser(input)?;
-        let (input, end_date) = date(input)?;
-        let (input, end_dayname) = opt((space1, dayname)).parse(input)?;
-        let (input, end_time) = opt((space1, time)).parse(input)?;
-
-        b.children.extend([minus2, l_angle]);
-        b.children.extend(end_date);
-        if let Some((ws, dayname)) = end_dayname {
-            b.push(ws.ws_token());
-            b.push(dayname);
-        }
-        if let Some((ws, end_time)) = end_time {
-            b.ws(ws);
-            b.children.extend(end_time);
-        }
-        let mut iter = iterator(input, (space1, repeater_or_delay));
-        for (ws, items) in &mut iter {
-            b.push(ws.ws_token());
-            b.children.extend(items);
-        }
-        let (input, _) = iter.finish()?;
-
-        let (input, space_) = space0(input)?;
-        let (input, r_angle) = r_parser(input)?;
-
-        b.ws(space_);
-        b.push(r_angle);
-
-        Ok((input, b.children))
-    } else {
-        Ok((input, b.children))
-    }
+    Ok((input, b.children))
 }
 
 #[cfg_attr(
@@ -443,4 +448,59 @@ fn habit_repeater() {
       R_ANGLE@23..24 ">"
     "#
     );
+}
+
+#[test]
+fn unknown_items() {
+    use crate::{ast::Timestamp, tests::to_ast, ParseConfig};
+
+    let to_timestamp = to_ast::<Timestamp>(timestamp_active_node);
+
+    // any dayname, including `.`
+    let ts = to_timestamp("<2026-10-20 Di.>");
+    assert_eq!(ts.day_start().unwrap(), "20");
+
+    // an unknown item is kept as text and the rest is still parsed
+    let ts = to_timestamp("<2026-10-20 Tue +1W foo -1d>");
+    assert_eq!(ts.repeater_type(), None);
+    assert_eq!(ts.warning_value(), Some(1));
+    insta::assert_debug_snapshot!(
+        ts.syntax,
+        @r#"
+    TIMESTAMP_ACTIVE@0..28
+      L_ANGLE@0..1 "<"
+      TIMESTAMP_YEAR@1..5 "2026"
+      MINUS@5..6 "-"
+      TIMESTAMP_MONTH@6..8 "10"
+      MINUS@8..9 "-"
+      TIMESTAMP_DAY@9..11 "20"
+      WHITESPACE@11..12 " "
+      TIMESTAMP_DAYNAME@12..15 "Tue"
+      WHITESPACE@15..16 " "
+      TEXT@16..19 "+1W"
+      WHITESPACE@19..20 " "
+      TEXT@20..23 "foo"
+      WHITESPACE@23..24 " "
+      TIMESTAMP_DELAY_MARK@24..25 "-"
+      TIMESTAMP_VALUE@25..26 "1"
+      TIMESTAMP_UNIT@26..27 "d"
+      R_ANGLE@27..28 ">"
+    "#
+    );
+
+    // known items in any order
+    let ts = to_timestamp("<2026-10-20 9:00-10:00 +1d Tue>");
+    assert!(ts.is_range());
+    assert_eq!(ts.repeater_value(), Some(1));
+
+    // a broken end date leaves the start date alone
+    let config = &ParseConfig::default();
+    let (rest, _) = timestamp_active_node(("<2026-10-20 Tue>--<foo>", config).into()).unwrap();
+    assert_eq!(rest.as_str(), "--<foo>");
+
+    // a timestamp stays on one line and, unlike in Org, must be closed by
+    // the bracket matching its opening one
+    assert!(timestamp_active_node(("<2026-10-20 Tue\n>", config).into()).is_err());
+    assert!(timestamp_active_node(("<2026-10-20 Tue]", config).into()).is_err());
+    assert!(timestamp_active_node(("<2026-10-20Tue>", config).into()).is_err());
 }
