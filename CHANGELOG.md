@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [0.12.0](https://github.com/szaffarano/orgize/compare/v0.11.0...v0.12.0)
+
+### ✨ Features
+
+
+- *(link)* Parse plain links and angle links ([#40](https://github.com/szaffarano/orgize/pull/40)) - ([24e79c1](https://github.com/szaffarano/orgize/commit/24e79c12f0fc33921101dedc7a1a55fb0473fc8b))
+
+### 🐛 Bug Fixes
+
+
+- *(list)* Require whitespace around the `::` of a list item tag ([#39](https://github.com/szaffarano/orgize/pull/39)) - ([1df74c5](https://github.com/szaffarano/orgize/commit/1df74c58842a709805e163e87805f0dd79b86ab1))
+- *(timestamp)* Keep timestamps with items orgize does not know ([#41](https://github.com/szaffarano/orgize/pull/41)) - ([0e8e24a](https://github.com/szaffarano/orgize/commit/0e8e24a01b61b969b340a88e19e04522d76c65e6))
+
+
 ## [0.11.0](https://github.com/szaffarano/orgize/compare/v0.10.0-alpha.13...v0.11.0)
 
 Thanks to [@piotrkwiecinski](https://github.com/piotrkwiecinski) for the contributions in this release.
