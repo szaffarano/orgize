@@ -223,27 +223,37 @@ fn list_item_checkbox(input: Input) -> IResult<Input, (GreenElement, Input), ()>
     tracing::instrument(level = "debug", skip(input), fields(input = input.s))
 )]
 fn list_item_tag(input: Input) -> IResult<Input, (GreenElement, Input), ()> {
+    // like Org (`org-list-full-item-re`), a tag ends at the last `::` on the
+    // line that has whitespace before it and whitespace or the line end after
     let bytes = input.as_bytes();
+    let line = &bytes[..memchr2(b'\n', b'\r', bytes).unwrap_or(bytes.len())];
+    let is_space = |b: Option<&u8>| matches!(b, Some(b' ' | b'\t'));
 
-    let (input, tag) = match memchr2(b'\n', b':', bytes) {
-        Some(idx) if idx > 0 && bytes[idx] == b':' => input.take_split(idx),
-        _ => return Err(nom::Err::Error(())),
+    let Some(colon2) = (1..line.len().saturating_sub(1)).rev().find(|&i| {
+        &line[i..i + 2] == b"::"
+            && is_space(line.get(i - 1))
+            && (i + 2 == line.len() || is_space(line.get(i + 2)))
+    }) else {
+        return Err(nom::Err::Error(()));
     };
-    let (input, ws) = space0(input)?;
-    let (input, colon2) = colon2_token(input)?;
-
-    // `::` ends a tag only before whitespace or EOL, not inside e.g. `[[file::heading]]`
-    if !matches!(
-        input.s.chars().next(),
-        None | Some(' ' | '\t' | '\r' | '\n')
-    ) {
+    let tag_end = line[..colon2]
+        .iter()
+        .rposition(|b| !matches!(b, b' ' | b'\t'))
+        .map_or(0, |i| i + 1);
+    if tag_end == 0 {
         return Err(nom::Err::Error(()));
     }
 
+    let (input, tag) = input.take_split(tag_end);
+    let (input, ws) = space0(input)?;
+    let (input, colon2) = colon2_token(input)?;
+    let (input, ws_) = space0(input)?;
+
     let mut children = standard_object_nodes(tag);
+    children.push(ws.ws_token());
     children.push(colon2);
 
-    Ok((input, (node(LIST_ITEM_TAG, children), ws)))
+    Ok((input, (node(LIST_ITEM_TAG, children), ws_)))
 }
 
 #[cfg_attr(
@@ -423,7 +433,7 @@ fn parse() {
     // the post_blank of first item
     insta::assert_debug_snapshot!(
         to_list("+ *TAG* :: item1\n\n+ [X] item2").syntax,
-        @r###"
+        @r#"
     LIST@0..29
       LIST_ITEM@0..18
         LIST_ITEM_INDENT@0..0 ""
@@ -433,12 +443,12 @@ fn parse() {
             STAR@2..3 "*"
             TEXT@3..6 "TAG"
             STAR@6..7 "*"
-          TEXT@7..8 " "
+          WHITESPACE@7..8 " "
           COLON2@8..10 "::"
-        WHITESPACE@10..10 ""
-        LIST_ITEM_CONTENT@10..17
-          PARAGRAPH@10..17
-            TEXT@10..17 " item1\n"
+        WHITESPACE@10..11 " "
+        LIST_ITEM_CONTENT@11..17
+          PARAGRAPH@11..17
+            TEXT@11..17 "item1\n"
         BLANK_LINE@17..18 "\n"
       LIST_ITEM@18..29
         LIST_ITEM_INDENT@18..18 ""
@@ -451,7 +461,7 @@ fn parse() {
         LIST_ITEM_CONTENT@24..29
           PARAGRAPH@24..29
             TEXT@24..29 "item2"
-    "###
+    "#
     );
 
     // nested list
@@ -731,6 +741,51 @@ fn empty_item() {
         LIST_ITEM_CONTENT@14..15
           PARAGRAPH@14..15
             TEXT@14..15 "c"
+    "#
+    );
+}
+
+#[test]
+fn list_tag() {
+    use crate::{ast::List, tests::to_ast};
+
+    let to_list = to_ast::<List>(list_node);
+
+    let tag = |src: &str| {
+        let list = to_list(src);
+        let item = list.items().next().unwrap();
+        item.tag().map(|n| n.to_string()).collect::<String>()
+    };
+
+    // `::` needs whitespace before it, and whitespace or the line end after it
+    assert_eq!(tag("- [[file::x]]"), "");
+    assert_eq!(tag("- no space::here"), "");
+    assert_eq!(tag("- a ::b"), "");
+    assert_eq!(tag("- a ::: b"), "");
+    assert_eq!(tag("- a ::"), "a");
+    assert_eq!(tag("- a\t::\tb"), "a");
+    assert_eq!(tag("- [ ] x :: y"), "x");
+    // the last `::` on the line ends the tag
+    assert_eq!(tag("- a :: b :: c\nd :: e"), "a :: b");
+
+    insta::assert_debug_snapshot!(
+        to_list("- [[file::x]] :: y").syntax,
+        @r#"
+    LIST@0..18
+      LIST_ITEM@0..18
+        LIST_ITEM_INDENT@0..0 ""
+        LIST_ITEM_BULLET@0..2 "- "
+        LIST_ITEM_TAG@2..16
+          LINK@2..13
+            L_BRACKET2@2..4 "[["
+            LINK_PATH@4..11 "file::x"
+            R_BRACKET2@11..13 "]]"
+          WHITESPACE@13..14 " "
+          COLON2@14..16 "::"
+        WHITESPACE@16..17 " "
+        LIST_ITEM_CONTENT@17..18
+          PARAGRAPH@17..18
+            TEXT@17..18 "y"
     "#
     );
 }
