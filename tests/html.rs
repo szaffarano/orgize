@@ -20,6 +20,14 @@ fn link() {
 }
 
 #[test]
+fn plain_and_angle_link() {
+    insta::assert_snapshot!(
+        Org::parse("See https://example.com/a_b, or <mailto:me@example.com>.").to_html(),
+        @r###"<main><section><p>See <a href="https://example.com/a_b">https://example.com/a_b</a>, or <a href="mailto:me@example.com">mailto:me@example.com</a>.</p></section></main>"###
+    );
+}
+
+#[test]
 fn section_and_headline() {
     insta::assert_snapshot!(
         Org::parse(r#"

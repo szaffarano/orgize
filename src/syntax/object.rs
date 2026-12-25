@@ -13,7 +13,7 @@ use super::{
     input::Input,
     latex_fragment::latex_fragment_node,
     line_break::line_break_node,
-    link::link_node,
+    link::{self, angle_link_node, link_node, plain_link_node},
     macros::macros_node,
     radio_target::radio_target_node,
     snippet::snippet_node,
@@ -26,17 +26,23 @@ struct ObjectPositions<'a> {
     input: Input<'a>,
     pos: usize,
     finder: jetscii::BytesConst,
+    /// The character before `input`, if any
+    prev: Option<char>,
+    /// Whether to look for plain links
+    links: bool,
+    /// Start of the next plain link candidate at or after `pos`, if computed
+    next_link: Option<Option<usize>>,
 }
 
 impl ObjectPositions<'_> {
-    fn standard(input: Input) -> ObjectPositions {
+    fn standard(input: Input, prev: Option<char>) -> ObjectPositions {
         ObjectPositions {
             input,
             pos: 0,
             finder: jetscii::bytes!(
                 b'*', b'+', b'/', b'_', b'=', b'~', /* text markup */
                 b'@', /* snippet */
-                b'<', /* timestamp, target, radio target */
+                b'<', /* timestamp, target, radio target, angle link */
                 b'[', /* link, cookie, fn_ref, timestamp */
                 b'c', /* inline call */
                 b's', /* inline source */
@@ -45,10 +51,13 @@ impl ObjectPositions<'_> {
                 b'^', /* superscript */
                 b'_'  /* subscript */
             ),
+            prev,
+            links: !input.c.link_types.is_empty(),
+            next_link: None,
         }
     }
 
-    fn minimal(input: Input) -> ObjectPositions {
+    fn minimal(input: Input, prev: Option<char>) -> ObjectPositions {
         ObjectPositions {
             input,
             pos: 0,
@@ -58,10 +67,13 @@ impl ObjectPositions<'_> {
                 b'^', /* superscript */
                 b'_'  /* subscript */
             ),
+            prev,
+            links: false,
+            next_link: None,
         }
     }
 
-    fn link_description(input: Input) -> ObjectPositions {
+    fn link_description(input: Input, prev: Option<char>) -> ObjectPositions {
         ObjectPositions {
             input,
             pos: 0,
@@ -76,12 +88,47 @@ impl ObjectPositions<'_> {
                 b'^', /* superscript */
                 b'_'  /* subscript */
             ),
+            prev,
+            links: false,
+            next_link: None,
         }
+    }
+
+    /// Finds the start of the next plain link candidate at or after `pos`:
+    /// a link type followed by a colon, at the beginning of a word
+    fn find_link(&self) -> Option<usize> {
+        let s = self.input.s;
+        let types = &self.input.c.link_types;
+        let mut colon = self.pos;
+        while !s.is_char_boundary(colon) {
+            colon += 1;
+        }
+        while let Some(i) = s[colon..].find(':') {
+            colon += i;
+            let start = types
+                .iter()
+                .filter_map(|t| colon.checked_sub(t.len()))
+                .filter(|&start| start >= self.pos && s.is_char_boundary(start))
+                .filter(|&start| link::link_type_len(&s[start..], types).is_some())
+                .filter(|&start| {
+                    let prev = s[..start].chars().next_back().or(self.prev);
+                    !prev.is_some_and(link::is_word_char)
+                        && s[start..].chars().next().is_some_and(link::is_word_char)
+                })
+                .min();
+            if start.is_some() {
+                return start;
+            }
+            colon += 1;
+        }
+        None
     }
 }
 
 impl<'a> Iterator for ObjectPositions<'a> {
-    type Item = (Input<'a>, Input<'a>);
+    /// Rest of the input from the position, text before it, and whether a
+    /// plain link may start there
+    type Item = (Input<'a>, Input<'a>, bool);
 
     fn next(&mut self) -> Option<Self::Item> {
         if self.input.len() < 2 || self.pos >= self.input.len() {
@@ -89,10 +136,33 @@ impl<'a> Iterator for ObjectPositions<'a> {
         }
 
         let previous = self.pos;
-        let i = self.finder.find(&self.input.as_bytes()[self.pos..])?;
-        let p = self.pos + i;
+        let object = self
+            .finder
+            .find(&self.input.as_bytes()[self.pos..])
+            .map(|i| self.pos + i);
+        let link = if self.links {
+            match self.next_link {
+                Some(link) => link,
+                None => {
+                    let link = self.find_link();
+                    self.next_link = Some(link);
+                    link
+                }
+            }
+        } else {
+            None
+        };
+        let (p, is_link) = match (object, link) {
+            (Some(o), Some(l)) => (o.min(l), l <= o),
+            (Some(o), None) => (o, false),
+            (None, Some(l)) => (l, true),
+            (None, None) => return None,
+        };
 
         self.pos = p + 1;
+        if is_link {
+            self.next_link = None;
+        }
 
         debug_assert!(
             previous < self.pos && self.pos <= self.input.s.len(),
@@ -107,7 +177,8 @@ impl<'a> Iterator for ObjectPositions<'a> {
             return None;
         }
 
-        Some(self.input.take_split(p))
+        let (rest, head) = self.input.take_split(p);
+        Some((rest, head, is_link))
     }
 }
 
@@ -179,7 +250,8 @@ pub fn standard_object_nodes(input: Input) -> Vec<GreenElement> {
             b'<' => radio_target_node(i)
                 .or_else(|_| target_node(i))
                 .or_else(|_| timestamp_diary_node(i))
-                .or_else(|_| timestamp_active_node(i)),
+                .or_else(|_| timestamp_active_node(i))
+                .or_else(|_| angle_link_node(i)),
             b'[' => cookie_node(i)
                 .or_else(|_| link_node(i))
                 .or_else(|_| fn_ref_node(i))
@@ -226,21 +298,29 @@ pub fn link_description_object_nodes(input: Input) -> Vec<GreenElement> {
 
 fn object_nodes<'a, F, P>(position: F, parse: P, input: Input<'a>) -> Vec<GreenElement>
 where
-    F: Fn(Input) -> ObjectPositions,
+    F: Fn(Input, Option<char>) -> ObjectPositions,
     P: Fn(Input<'a>, Input<'a>) -> IResult<Input<'a>, GreenElement, ()>,
 {
     let mut i = input;
     let mut nodes = vec![];
 
     'l: while !i.is_empty() {
-        for (input, head) in position(i) {
+        let prev = input.s[..input.len() - i.len()].chars().next_back();
+        for (input, head, is_link) in position(i, prev) {
             debug_assert!(
                 input.s.len() >= 2,
                 "object must have at least two characters: {:?}",
                 input.s
             );
 
-            if let Ok((input, pre)) = parse(input, head) {
+            let parsed = parse(input, head).or_else(|e| {
+                if is_link {
+                    plain_link_node(input)
+                } else {
+                    Err(e)
+                }
+            });
+            if let Ok((input, pre)) = parsed {
                 if !head.is_empty() {
                     nodes.push(head.text_token())
                 }
@@ -267,19 +347,20 @@ where
 fn positions() {
     let config = crate::ParseConfig::default();
 
-    let vec = ObjectPositions::standard(("*", &config).into()).collect::<Vec<_>>();
+    let vec = ObjectPositions::standard(("*", &config).into(), None).collect::<Vec<_>>();
     assert!(vec.is_empty());
 
-    let vec = ObjectPositions::standard(("*{", &config).into()).collect::<Vec<_>>();
+    let vec = ObjectPositions::standard(("*{", &config).into(), None).collect::<Vec<_>>();
     assert_eq!(vec.len(), 1);
     assert_eq!(vec[0].0.s, "*{");
 
     // https://github.com/PoiScript/orgize/issues/69
-    let vec = ObjectPositions::standard(("{3}", &config).into()).collect::<Vec<_>>();
+    let vec = ObjectPositions::standard(("{3}", &config).into(), None).collect::<Vec<_>>();
     assert_eq!(vec.len(), 1);
     assert_eq!(vec[0].0.s, "{3}");
 
-    let vec = ObjectPositions::standard(("*{()}//s\nc<<", &config).into()).collect::<Vec<_>>();
+    let vec =
+        ObjectPositions::standard(("*{()}//s\nc<<", &config).into(), None).collect::<Vec<_>>();
     assert_eq!(vec.len(), 7);
     assert_eq!(vec[0].0.s, "*{()}//s\nc<<");
     assert_eq!(vec[1].0.s, "{()}//s\nc<<");
