@@ -167,9 +167,7 @@ impl<'a> Iterator for ElementPositions<'a> {
                 b'[' | b'0'..=b'9' | b'*' | b'C' | b'-' | b':' | b'|' | b'+' | b'#' | b'\\'
             ) {
                 let previous = self.pos;
-                self.pos = iter
-                    .next()
-                    .map_or_else(|| self.input.s.len(), |i| i + self.pos);
+                self.pos = iter.next().map_or(self.input.s.len(), |i| i + self.pos);
 
                 debug_assert!(
                     previous < self.pos && self.pos <= self.input.s.len(),
